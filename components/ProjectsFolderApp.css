@@ -210,8 +210,13 @@
   align-items: center;
   justify-content: center;
   width: 100%;
-  padding: 10.5rem 0 4.5rem 0;
+  padding: calc(10.5rem * var(--archive-display-scale, 1)) 0 calc(4.5rem * var(--archive-display-scale, 1));
   position: relative;
+}
+
+.magnified-dossier-wrapper .folder-root {
+  zoom: var(--archive-display-scale, 1);
+  flex-shrink: 0;
 }
 
 @media (max-width: 992px) {

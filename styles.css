@@ -152,6 +152,20 @@ html {
     scrollbar-gutter: stable; /* keeps centered layout stable when scrollbar toggles */
 }
 
+/* Lenis drives the native scroll position; CSS smoothing must not run over it. */
+html.lenis,
+html.lenis body {
+    height: auto;
+}
+
+html.lenis.lenis-smooth {
+    scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto !important; }
+}
+
 body {
     font-family: var(--font-main);
     background-color: var(--background-color);
@@ -5098,7 +5112,7 @@ body.intro-loading .api-window-body {
     background-size: 100%;
     position: absolute;
     bottom: 24px;
-    left: 30%;
+    left: 0;
     animation: myfirst 22s linear infinite;
     clip-path: inset(0 0 12px 0);
 }
@@ -5110,7 +5124,7 @@ body.intro-loading .api-window-body {
     background-size: 100%;
     position: absolute;
     bottom: 35px;
-    left: 38%;
+    left: 0;
     animation: myfirst 16s linear infinite;
 }
 
@@ -5137,10 +5151,10 @@ body.intro-loading .api-window-body {
 
 @keyframes myfirst {
     0% {
-        left: -350px;
+        transform: translateX(-350px);
     }
     100% {
-        left: 100%;
+        transform: translateX(var(--footer-travel-width, 100vw));
     }
 }
 

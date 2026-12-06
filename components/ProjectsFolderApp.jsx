@@ -16,6 +16,9 @@ export default function ProjectsFolderApp() {
   const [screenWidth, setScreenWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1200
   );
+  const [screenHeight, setScreenHeight] = useState(
+    typeof window !== 'undefined' ? window.innerHeight : 900
+  );
   const folderRef = useRef(null);
   const carouselRef = useRef(null);
 
@@ -84,9 +87,12 @@ export default function ProjectsFolderApp() {
     };
   }, [hasScrolledNear]);
 
-  // Monitor screen width for responsive view switching
+  // Monitor both dimensions: wide, short screens should not get oversized cards.
   useEffect(() => {
-    const handleResize = () => setScreenWidth(window.innerWidth);
+    const handleResize = () => {
+      setScreenWidth(window.innerWidth);
+      setScreenHeight(window.innerHeight);
+    };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
@@ -99,6 +105,10 @@ export default function ProjectsFolderApp() {
     if (screenWidth >= 992) return 1.25;
     return 1.05;
   }, [screenWidth]);
+
+  // Preserve the laptop composition, then grow the whole archive on larger displays.
+  // Scaling the rendered folder also scales its typography, borders and card contents.
+  const archiveDisplayScale = Math.max(1, Math.min(screenWidth / 1440, screenHeight / 900));
 
   const handleSelectProject = (index) => {
     setActiveIndex(index);
@@ -348,11 +358,11 @@ export default function ProjectsFolderApp() {
         <>
           {/* Desktop / Tablet View (≥ 768px): 3D Magnified Archive Folder */}
           {!isMobile ? (
-            <div className="magnified-dossier-wrapper">
+            <div className="magnified-dossier-wrapper" style={{ '--archive-display-scale': archiveDisplayScale }}>
               <div className="magnified-folder-stage">
                 <div
                   className="folder-interactive-anchor"
-                  style={{ minHeight: `${folderScale * 350}px` }}
+                  style={{ minHeight: `${folderScale * 350 * archiveDisplayScale}px` }}
                 >
                   {hasScrolledNear && (
                     <Folder

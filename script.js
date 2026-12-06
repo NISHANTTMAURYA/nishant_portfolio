@@ -48,6 +48,12 @@ try {
         let gridSpacing = 45; // space between grid lines
         let time = 0;
         let sparks = [];
+        let logicalWidth = 0;
+        let logicalHeight = 0;
+        let nodes = [];
+        let waveX = [];
+        let waveY = [];
+        let sparkDirty = false;
 
         // ReactBits ClickSpark Configuration Props
         const sparkColor = '#8b5cf6'; // Theme-matching purple
@@ -75,6 +81,14 @@ try {
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
             const w = window.innerWidth;
             const h = window.innerHeight;
+            logicalWidth = w;
+            logicalHeight = h;
+            const cols = Math.ceil(w / gridSpacing) + 1;
+            const rows = Math.ceil(h / gridSpacing) + 1;
+            nodes = Array.from({ length: rows }, () =>
+                Array.from({ length: cols }, () => ({ x: 0, y: 0 })));
+            waveX = new Float64Array(rows);
+            waveY = new Float64Array(cols);
             canvas.width = w * dpr;
             canvas.height = h * dpr;
             canvas.style.width = `${w}px`;
@@ -91,19 +105,22 @@ try {
         };
 
         const drawGrid = () => {
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            const logicalWidth = window.innerWidth;
-            const logicalHeight = window.innerHeight;
             ctx.clearRect(0, 0, logicalWidth, logicalHeight);
 
             const cols = Math.ceil(logicalWidth / gridSpacing) + 1;
             const rows = Math.ceil(logicalHeight / gridSpacing) + 1;
 
-            let nodes = [];
+            // Reuse the grid and compute each wave once per row/column.
+            // This preserves every point while avoiding thousands of allocations per frame.
+            for (let r = 0; r < rows; r++) {
+                waveX[r] = Math.sin(time * 0.02 + r * gridSpacing * 0.005) * 4;
+            }
+            for (let c = 0; c < cols; c++) {
+                waveY[c] = Math.cos(time * 0.02 + c * gridSpacing * 0.005) * 4;
+            }
 
             // Calculate grid nodes with distortion
             for (let r = 0; r < rows; r++) {
-                nodes[r] = [];
                 for (let c = 0; c < cols; c++) {
                     const origX = c * gridSpacing;
                     const origY = r * gridSpacing;
@@ -112,10 +129,8 @@ try {
                     let y = origY;
 
                     // Faint breathing wave animation
-                    const waveX = Math.sin(time * 0.02 + origY * 0.005) * 4;
-                    const waveY = Math.cos(time * 0.02 + origX * 0.005) * 4;
-                    x += waveX;
-                    y += waveY;
+                    x += waveX[r];
+                    y += waveY[c];
 
                     // Mouse distortion (fixed coords since canvas is full screen)
                     if (mouse.x !== null && mouse.y !== null) {
@@ -132,7 +147,8 @@ try {
                         }
                     }
 
-                    nodes[r][c] = { x, y };
+                    nodes[r][c].x = x;
+                    nodes[r][c].y = y;
                 }
             }
 
@@ -181,12 +197,14 @@ try {
         };
 
         const animate = () => {
-            time++;
-            drawGrid();
+            if (!document.hidden && !document.body.classList.contains('intro-loading')) {
+                time++;
+                drawGrid();
+            }
 
             // Render ReactBits ClickSpark animation frame on dedicated top-level sparkCanvas
-            if (sparkCtx) {
-                sparkCtx.clearRect(0, 0, sparkCanvas.width, sparkCanvas.height);
+            if (sparkCtx && (sparks.length || sparkDirty)) {
+                sparkCtx.clearRect(0, 0, logicalWidth, logicalHeight);
                 const now = performance.now();
                 sparks = sparks.filter(spark => {
                     const elapsed = now - spark.startTime;
@@ -214,6 +232,8 @@ try {
 
                     return true;
                 });
+                // One last clear removes the final spark; idle frames do no canvas work.
+                sparkDirty = sparks.length > 0;
             }
 
             requestAnimationFrame(animate);
@@ -265,26 +285,36 @@ try {
             }
         });
 
-        document.addEventListener('mousemove', e => {
-            document.querySelectorAll('.animated-background').forEach(bg => {
-                const rect = bg.parentElement.getBoundingClientRect();
-                const x = e.clientX - rect.left;
-                const y = e.clientY - rect.top;
-                if (y > -100 && y < rect.height + 100) {
-                    bg.style.setProperty('--x', `${x}px`);
-                    bg.style.setProperty('--y', `${y}px`);
-                }
-            });
-        });
-
-        window.addEventListener('scroll', () => {
-            document.querySelectorAll('.animated-background').forEach(bg => {
-                const rect = bg.parentElement.getBoundingClientRect();
-                if (rect.top < window.innerHeight && rect.bottom > 0) {
+        const backgrounds = Array.from(document.querySelectorAll('.animated-background'));
+        let pendingFrame = null;
+        let pointer = null;
+        const update = () => {
+            pendingFrame = null;
+            // Batch all reads before writes. High-frequency input produces one update per frame.
+            const measurements = backgrounds.map(bg => ({ bg, rect: bg.parentElement.getBoundingClientRect() }));
+            measurements.forEach(({ bg, rect }) => {
+                if (pointer) {
+                    const y = pointer.y - rect.top;
+                    if (y > -100 && y < rect.height + 100) {
+                        bg.style.setProperty('--x', `${pointer.x - rect.left}px`);
+                        bg.style.setProperty('--y', `${y}px`);
+                    }
+                } else if (rect.top < window.innerHeight && rect.bottom > 0) {
                     const progress = (window.innerHeight - rect.top) / (window.innerHeight + rect.height);
                     bg.style.setProperty('--y', `${progress * 100}%`);
                 }
             });
+        };
+        const schedule = () => {
+            if (pendingFrame === null) pendingFrame = requestAnimationFrame(update);
+        };
+        document.addEventListener('mousemove', e => {
+            pointer = { x: e.clientX, y: e.clientY };
+            schedule();
+        }, { passive: true });
+        window.addEventListener('scroll', () => {
+            pointer = null;
+            schedule();
         }, { passive: true });
     };
 
@@ -326,6 +356,44 @@ try {
     /* -----------------------------------------------
        SMOOTH SCROLL
     ----------------------------------------------- */
+    let smoothScroll = null;
+    const scrollMotionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const syncSmoothScrolling = () => {
+        if (!window.Lenis || !window.gsap) return;
+        if (scrollMotionPreference.matches) {
+            if (smoothScroll) {
+                gsap.ticker.remove(smoothScroll.tick);
+                smoothScroll.destroy();
+                smoothScroll = null;
+                window.lenis = null;
+            }
+            return;
+        }
+        // Keep the intro's existing body scroll lock and initialize after it unlocks.
+        if (document.body.classList.contains('intro-loading') || smoothScroll) return;
+        smoothScroll = new Lenis({
+            autoRaf: false,
+            lerp: 0.1,
+            smoothWheel: true,
+            syncTouch: false,
+            allowNestedScroll: true
+        });
+        window.lenis = smoothScroll;
+        if (window.ScrollTrigger) smoothScroll.on('scroll', ScrollTrigger.update);
+        // Share GSAP's clock rather than introducing another animation loop.
+        smoothScroll.tick = time => smoothScroll?.raf(time * 1000);
+        gsap.ticker.add(smoothScroll.tick);
+        gsap.ticker.lagSmoothing(0);
+    };
+    const scrollLoaderObserver = new MutationObserver(() => {
+        if (document.body.classList.contains('intro-loading')) return;
+        scrollLoaderObserver.disconnect();
+        syncSmoothScrolling();
+    });
+    scrollLoaderObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    scrollMotionPreference.addEventListener('change', syncSmoothScrolling);
+    syncSmoothScrolling();
+
     document.querySelectorAll('a[href^="#"]').forEach(anchor => {
         anchor.addEventListener('click', function (e) {
             const targetId = this.getAttribute('href');
@@ -335,7 +403,20 @@ try {
                 e.preventDefault();
                 const navHeight = document.querySelector('.navbar')?.offsetHeight || 70;
                 const top = target.getBoundingClientRect().top + window.scrollY - navHeight - 12;
-                window.scrollTo({ top, behavior: 'smooth' });
+                if (smoothScroll) {
+                    smoothScroll.scrollTo(top, {
+                        onComplete: () => {
+                            // Project content can mount while crossing the page and shift the target.
+                            const correction = target.getBoundingClientRect().top -
+                                (document.querySelector('.navbar')?.offsetHeight || 70) - 12;
+                            if (Math.abs(correction) > 2) {
+                                smoothScroll?.scrollTo(window.scrollY + correction, { duration: 0.35 });
+                            }
+                        }
+                    });
+                } else {
+                    window.scrollTo({ top, behavior: scrollMotionPreference.matches ? 'instant' : 'smooth' });
+                }
             }
         });
     });
@@ -429,34 +510,34 @@ try {
         if (!containerRef) return;
 
         const GALLERY_ITEMS = [
-            { id: "29", img: "./images/bit-n-build-2026.webp", title: "Bit-N-Build — Domain Winners at Fr. CRCE", height: 520 },
-            { id: "1", img: "./images/nishant_sih.jpg", title: "team4i — SIH 2025 Winners", height: 550 },
-            { id: "2", img: "./images/14.jpg", title: "SIH 2025 — Winner Placard & Trophies", height: 420 },
-            { id: "3", img: "./images/3.jpeg", title: "Code Odyssey 3.0 — 2nd Runner Up, ₹8,000", height: 600 },
-            { id: "4", img: "./images/20.jpg", title: "Codeutsava 8.0 — NIT Raipur Winners ₹40,000", height: 480 },
-            { id: "5", img: "./images/7.jpeg", title: "WEBATHON — Award Ceremony, Saboo Siddik", height: 520 },
-            { id: "6", img: "./images/18.jpg", title: "Featured in Dainik Bhaskar, Nov 2024", height: 450 },
-            { id: "7", img: "./images/1.jpeg", title: "Hackathon Hall — team4i Ready to Compete", height: 580 },
-            { id: "8", img: "./images/24.jpg", title: "Sunhacks 2025 — First Prize ₹50,000", height: 400 },
-            { id: "9", img: "./images/11.jpg", title: "Arriving at Ramaiah University for SIH 2025", height: 500 },
-            { id: "10", img: "./images/16.jpg", title: "QUASAR 3.0 — 2nd Runner Up, ₹20,000", height: 460 },
-            { id: "11", img: "./images/2.jpeg", title: "WEBATHON — Winners, Team4i, ₹15,000", height: 540 },
-            { id: "12", img: "./images/22.jpg", title: "Code Odyssey 3.0 — Runner Up Cheque", height: 430 },
-            { id: "13", img: "./images/9.jpeg", title: "WEBATHON — Solo Winner, ₹15,000", height: 510 },
-            { id: "14", img: "./images/15.jpg", title: "On Stage — Certificate Handover", height: 470 },
-            { id: "15", img: "./images/26.jpg", title: "Wadhwani Foundation — Participation Certs", height: 560 },
-            { id: "16", img: "./images/10.jpg", title: "SIH 2025 — Team4i with Faculty & Mentors", height: 440 },
-            { id: "17", img: "./images/112.jpg", title: "Prakalp-IKS — Trophy Receiving Ceremony", height: 490 },
-            { id: "18", img: "./images/19.jpg", title: "Codeutsava 8.0 — Team4i Winners, ₹40,000", height: 530 },
-            { id: "19", img: "./images/23.jpg", title: "Code Odyssey 3.0 — On Stage, KJ Somaiya", height: 410 },
-            { id: "20", img: "./images/13.jpg", title: "SIH 2025 — Grand Finale Winners, ₹75,000", height: 480 },
-            { id: "21", img: "./images/25.jpg", title: "Sunhacks 2025 — Outdoor Victory at Sandip", height: 450 },
-            { id: "22", img: "./images/21.jpg", title: "Codeutsava 8.0 — Status 200 Winners", height: 450 },
-            { id: "24", img: "./images/17.jpg", title: "SIH 2024 — Grand Finale, Team4i at Work", height: 520 },
-            { id: "25", img: "./images/mentorconnect1.jpg", title: "MentorConnect — Live Faculty & Student Demo", height: 460 },
-            { id: "26", img: "./images/mentorconnect2.jpg", title: "MentorConnect — Computer Lab Portal Demonstration", height: 460 },
-            { id: "27", img: "./images/mentorconnect4.jpg", title: "MentorConnect — Department Mentoring Session at Fr. CRCE", height: 500 },
-            { id: "28", img: "./images/100x.vc_pitching_with_shashank_randev.jpg", title: "Pitching to Shashank Randev — 100X.VC", height: 460 }
+            { id: "29", img: "./images/bit-n-build-2026.webp", width: 1920, imageHeight: 2560, aspectRatio: 2560 / 1920, title: "Bit-N-Build — Domain Winners at Fr. CRCE", height: 520 },
+            { id: "1", img: "./images/nishant_sih.jpg", width: 2400, imageHeight: 1696, aspectRatio: 1696 / 2400, title: "team4i — SIH 2025 Winners", height: 550 },
+            { id: "2", img: "./images/14.jpg", width: 1350, imageHeight: 2400, aspectRatio: 2400 / 1350, title: "SIH 2025 — Winner Placard & Trophies", height: 420 },
+            { id: "3", img: "./images/3.jpeg", width: 1240, imageHeight: 1490, aspectRatio: 1490 / 1240, title: "Code Odyssey 3.0 — 2nd Runner Up, ₹8,000", height: 600 },
+            { id: "4", img: "./images/20.jpg", width: 1350, imageHeight: 2400, aspectRatio: 2400 / 1350, title: "Codeutsava 8.0 — NIT Raipur Winners ₹40,000", height: 480 },
+            { id: "5", img: "./images/7.jpeg", width: 1599, imageHeight: 899, aspectRatio: 899 / 1599, title: "WEBATHON — Award Ceremony, Saboo Siddik", height: 520 },
+            { id: "6", img: "./images/18.jpg", width: 703, imageHeight: 1280, aspectRatio: 1280 / 703, title: "Featured in Dainik Bhaskar, Nov 2024", height: 450 },
+            { id: "7", img: "./images/1.jpeg", width: 1280, imageHeight: 1600, aspectRatio: 1600 / 1280, title: "Hackathon Hall — team4i Ready to Compete", height: 580 },
+            { id: "8", img: "./images/24.jpg", width: 1800, imageHeight: 2400, aspectRatio: 2400 / 1800, title: "Sunhacks 2025 — First Prize ₹50,000", height: 400 },
+            { id: "9", img: "./images/11.jpg", width: 2400, imageHeight: 1350, aspectRatio: 1350 / 2400, title: "Arriving at Ramaiah University for SIH 2025", height: 500 },
+            { id: "10", img: "./images/16.jpg", width: 2400, imageHeight: 1350, aspectRatio: 1350 / 2400, title: "QUASAR 3.0 — 2nd Runner Up, ₹20,000", height: 460 },
+            { id: "11", img: "./images/2.jpeg", width: 1599, imageHeight: 899, aspectRatio: 899 / 1599, title: "WEBATHON — Winners, Team4i, ₹15,000", height: 540 },
+            { id: "12", img: "./images/22.jpg", width: 1600, imageHeight: 1204, aspectRatio: 1204 / 1600, title: "Code Odyssey 3.0 — Runner Up Cheque", height: 430 },
+            { id: "13", img: "./images/9.jpeg", width: 1800, imageHeight: 2400, aspectRatio: 2400 / 1800, title: "WEBATHON — Solo Winner, ₹15,000", height: 510 },
+            { id: "14", img: "./images/15.jpg", width: 1080, imageHeight: 710, aspectRatio: 710 / 1080, title: "On Stage — Certificate Handover", height: 470 },
+            { id: "15", img: "./images/26.jpg", width: 2400, imageHeight: 1800, aspectRatio: 1800 / 2400, title: "Wadhwani Foundation — Participation Certs", height: 560 },
+            { id: "16", img: "./images/10.jpg", width: 2400, imageHeight: 1350, aspectRatio: 1350 / 2400, title: "SIH 2025 — Team4i with Faculty & Mentors", height: 440 },
+            { id: "17", img: "./images/112.jpg", width: 2400, imageHeight: 1807, aspectRatio: 1807 / 2400, title: "Prakalp-IKS — Trophy Receiving Ceremony", height: 490 },
+            { id: "18", img: "./images/19.jpg", width: 1350, imageHeight: 2400, aspectRatio: 2400 / 1350, title: "Codeutsava 8.0 — Team4i Winners, ₹40,000", height: 530 },
+            { id: "19", img: "./images/23.jpg", width: 2400, imageHeight: 1807, aspectRatio: 1807 / 2400, title: "Code Odyssey 3.0 — On Stage, KJ Somaiya", height: 410 },
+            { id: "20", img: "./images/13.jpg", width: 1280, imageHeight: 720, aspectRatio: 720 / 1280, title: "SIH 2025 — Grand Finale Winners, ₹75,000", height: 480 },
+            { id: "21", img: "./images/25.jpg", width: 1280, imageHeight: 720, aspectRatio: 720 / 1280, title: "Sunhacks 2025 — Outdoor Victory at Sandip", height: 450 },
+            { id: "22", img: "./images/21.jpg", width: 1280, imageHeight: 720, aspectRatio: 720 / 1280, title: "Codeutsava 8.0 — Status 200 Winners", height: 450 },
+            { id: "24", img: "./images/17.jpg", width: 2400, imageHeight: 1350, aspectRatio: 1350 / 2400, title: "SIH 2024 — Grand Finale, Team4i at Work", height: 520 },
+            { id: "25", img: "./images/mentorconnect1.jpg", width: 1600, imageHeight: 900, aspectRatio: 900 / 1600, title: "MentorConnect — Live Faculty & Student Demo", height: 460 },
+            { id: "26", img: "./images/mentorconnect2.jpg", width: 1600, imageHeight: 900, aspectRatio: 900 / 1600, title: "MentorConnect — Computer Lab Portal Demonstration", height: 460 },
+            { id: "27", img: "./images/mentorconnect4.jpg", width: 2048, imageHeight: 1536, aspectRatio: 1536 / 2048, title: "MentorConnect — Department Mentoring Session at Fr. CRCE", height: 500 },
+            { id: "28", img: "./images/100x.vc_pitching_with_shashank_randev.jpg", width: 1600, imageHeight: 900, aspectRatio: 900 / 1600, title: "Pitching to Shashank Randev — 100X.VC", height: 460 }
         ];
 
         const ease = 'power3.out';
@@ -475,35 +556,6 @@ try {
             const values = [5, 4, 3];
             const idx = queries.findIndex(q => window.matchMedia(q).matches);
             return idx !== -1 ? values[idx] : 2;
-        };
-
-        // Batch preload: fetch BATCH_SIZE images at a time so the browser network
-        // queue isn't saturated (some images are 10–13 MB unoptimized).
-        const BATCH_SIZE = 4;
-        const preloadImages = async items => {
-            for (let i = 0; i < items.length; i += BATCH_SIZE) {
-                const batch = items.slice(i, i + BATCH_SIZE);
-                await Promise.all(
-                    batch.map(
-                        item =>
-                            new Promise(resolve => {
-                                const img = new Image();
-                                img.src = item.img;
-                                const onDone = () => {
-                                    if (img.naturalWidth && img.naturalHeight) {
-                                        item.aspectRatio = img.naturalHeight / img.naturalWidth;
-                                    }
-                                    resolve();
-                                };
-                                if (img.decode) {
-                                    img.decode().then(onDone).catch(onDone);
-                                } else {
-                                    img.onload = img.onerror = onDone;
-                                }
-                            })
-                    )
-                );
-            }
         };
 
         const calculateGrid = (width, columns) => {
@@ -564,8 +616,12 @@ try {
                     imgDiv.className = 'item-img';
 
                     const imgEl = document.createElement('img');
-                    imgEl.src = item.img;
+                    // Dimensions come from the original files, so no eager decode or relayout is needed.
                     imgEl.loading = 'lazy';
+                    imgEl.decoding = 'async';
+                    imgEl.width = item.width;
+                    imgEl.height = item.imageHeight;
+                    imgEl.src = item.img;
                     imgEl.alt = item.title;
                     imgEl.style.width = '100%';
                     imgEl.style.height = '100%';
@@ -640,23 +696,6 @@ try {
 
         // Render grid immediately so gallery items exist in the DOM right away
         renderGrid();
-
-        // Load image aspect ratios asynchronously in parallel without blocking rendering
-        GALLERY_ITEMS.forEach(item => {
-            const img = new Image();
-            img.src = item.img;
-            const onDone = () => {
-                if (img.naturalWidth && img.naturalHeight) {
-                    item.aspectRatio = img.naturalHeight / img.naturalWidth;
-                    renderGrid();
-                }
-            };
-            if (img.decode) {
-                img.decode().then(onDone).catch(onDone);
-            } else {
-                img.onload = img.onerror = onDone;
-            }
-        });
 
         let resizeTimer;
         window.addEventListener('resize', () => {
@@ -1671,7 +1710,8 @@ try {
         // Tab click listeners
         tabs.forEach(tab => {
             tab.addEventListener('click', () => {
-                if (tab.classList.contains('active')) return;
+                if (tab.classList.contains('active') && firstLoadTriggered) return;
+                firstLoadTriggered = true;
                 switchProject(tab);
                 // Reset interaction state when switching projects
                 browser.classList.remove('interacting');
@@ -1698,14 +1738,20 @@ try {
         // Listen to window resizing to update scale proportions dynamically
         window.addEventListener('resize', updateIframeScale);
 
-        // ALWAYS PRELOAD: Immediately initialize & preload the active/first project iframe in the background
-        const activeTab = section.querySelector('.vibe-tab.active') || tabs[0];
-        if (activeTab) {
+        // Start the live preview before it enters view, without competing with the intro.
+        const startPreview = () => {
+            if (firstLoadTriggered) return;
             firstLoadTriggered = true;
-            switchProject(activeTab);
-            setTimeout(updateIframeScale, 150);
-            setTimeout(updateIframeScale, 800);
-        }
+            const activeTab = section.querySelector('.vibe-tab.active') || tabs[0];
+            if (activeTab) switchProject(activeTab);
+        };
+        const previewObserver = new IntersectionObserver(entries => {
+            if (entries.some(entry => entry.isIntersecting)) {
+                startPreview();
+                previewObserver.disconnect();
+            }
+        }, { rootMargin: '1200px 0px' });
+        previewObserver.observe(section);
 
         // Recalculate iframe scale once the intro preloader unlocks
         if (document.body.classList.contains('intro-loading')) {
@@ -2004,19 +2050,8 @@ try {
 
         /* ── Resources to preload ─────────────────────────── */
         const RESOURCES = [
-            // Gallery photos
-            './images/nishant_sih.jpg', './images/14.jpg',  './images/3.jpeg',
-            './images/20.jpg',          './images/7.jpeg',   './images/18.jpg',
-            './images/1.jpeg',          './images/24.jpg',   './images/11.jpg',
-            './images/16.jpg',          './images/2.jpeg',   './images/22.jpg',
-            './images/9.jpeg',          './images/15.jpg',   './images/26.jpg',
-            './images/10.jpg',          './images/112.jpg',  './images/19.jpg',
-            './images/23.jpg',          './images/13.jpg',   './images/25.jpg',
-            './images/21.jpg',          './images/17.jpg',
-            // Resume preview
-            './images/resume-preview-v2.webp',
-            // Experience illustration
-            './images/nishant_pixar.png',
+            // Only small first-view assets belong in the intro's critical path.
+            // Gallery, resume and experience images retain their original quality and load lazily.
             // Hero / key tech icons
             './icons/python.svg',       './icons/django.svg',      './icons/postgresql.svg',
             './icons/flutter.svg',      './icons/docker.svg',      './icons/redis.svg',
@@ -2331,26 +2366,48 @@ try {
         const text = document.querySelector('.footer_center_reveal_text');
         if (!bike || !text) return;
 
+        // Keep the original -350px → container-width route using compositor transforms.
+        // Animating `left` made the entire page perform layout even with the footer offscreen.
+        const track = bike.parentElement;
+        const trackObserver = new ResizeObserver(entries => {
+            track.style.setProperty('--footer-travel-width', `${entries[0].contentRect.width}px`);
+        });
+        trackObserver.observe(track);
+
+        let raf = null;
+        let visible = false;
+        let lastClip = '';
         function updateReveal() {
+            raf = null;
+            if (!visible || document.hidden) return;
+            // Complete both reads before the write to avoid forcing layout every frame.
             const bikeRect = bike.getBoundingClientRect();
             const textRect = text.getBoundingClientRect();
-
             if (textRect.width > 0) {
-                // Measure bike's rear trailing wheel position with reduced delay offset
-                const bikeRearX = bikeRect.left - 6;
-                const textLeft = textRect.left;
-                const textWidth = textRect.width;
-
-                let progress = ((bikeRearX - textLeft) / textWidth) * 100;
-                progress = Math.max(0, Math.min(100, progress));
-
-                text.style.clipPath = `inset(0 ${100 - progress}% 0 0)`;
+                const progress = Math.max(0, Math.min(100,
+                    ((bikeRect.left - 6 - textRect.left) / textRect.width) * 100));
+                const clip = `inset(0 ${100 - progress}% 0 0)`;
+                if (clip !== lastClip) {
+                    text.style.clipPath = clip;
+                    lastClip = clip;
+                }
             }
-
-            requestAnimationFrame(updateReveal);
+            raf = requestAnimationFrame(updateReveal);
         }
-
-        requestAnimationFrame(updateReveal);
+        const syncReveal = () => {
+            if (visible && !document.hidden) {
+                if (raf === null) raf = requestAnimationFrame(updateReveal);
+            } else if (raf !== null) {
+                cancelAnimationFrame(raf);
+                raf = null;
+            }
+        };
+        const observer = new IntersectionObserver(entries => {
+            visible = entries[0].isIntersecting;
+            syncReveal();
+        }, { rootMargin: '100px' });
+        observer.observe(bike.closest('footer') || bike.parentElement);
+        document.addEventListener('visibilitychange', syncReveal);
     }
 
     /* -----------------------------------------------
@@ -3155,12 +3212,12 @@ try {
             drawRoute();
             if ('ResizeObserver' in window) new ResizeObserver(drawRoute).observe(landscape);
         }
-        // Wait until the mountain itself is in view, so its entrance plays while visible.
+        // Give the mountain room to enter, without waiting until it reaches the upper quarter.
         const checkJourneyReveal = () => {
             if (document.body.classList.contains('intro-loading')) return;
             const rect = landscape.getBoundingClientRect();
             const phone = window.matchMedia('(max-width: 700px)').matches;
-            const triggerY = window.innerHeight * (phone ? .82 : .25);
+            const triggerY = window.innerHeight * (phone ? .82 : .5);
             if (rect.top > triggerY || rect.bottom < window.innerHeight * .25) return;
             landscape.classList.add('is-visible');
             window.removeEventListener('scroll', checkJourneyReveal);
