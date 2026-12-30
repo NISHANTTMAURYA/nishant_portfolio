@@ -3058,7 +3058,7 @@ try {
                 var timers = {};
                 var observer = new IntersectionObserver(function(entries) {
                     entries.forEach(function(entry) {
-                        var id = entry.target.id;
+                        var id = entry.target.dataset.sectionView || entry.target.id;
                         if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
                             if (!timers[id]) {
                                 timers[id] = setTimeout(function() {
@@ -3077,7 +3077,8 @@ try {
                 }, { threshold: 0.5 });
                 sections.forEach(function(id) {
                     var el = document.getElementById(id);
-                    if (el) observer.observe(el);
+                    // A section taller than the screen can mark the part that stands for it.
+                    if (el) observer.observe(el.querySelector('[data-section-view]') || el);
                 });
             }
 
@@ -3100,135 +3101,361 @@ try {
         } catch (e) {}
     }
 
+    /* -----------------------------------------------
+       ACHIEVEMENTS
+       Laptop: the mountain scene stays locked on screen while the scroll climbs it, win by win.
+       Phone and tablet: a dotted trail winds down the page from win to win.
+       In both, a stop raises its flag and shows its card only once the trail reaches it.
+    ----------------------------------------------- */
     function initAchievementJourney() {
-        const grid = document.querySelector('#achievements .achievements-grid');
-        if (!grid) return;
-        const cards = Array.from(grid.querySelectorAll('.achievement-card'));
+        const section = document.getElementById('achievements');
+        const grid = section?.querySelector('.achievements-grid');
+        const cards = grid ? Array.from(grid.querySelectorAll('.achievement-card')) : [];
         if (!cards.length) return;
-        cards.forEach(card => {
-            card.dataset.year ||= card.textContent.match(/20\d{2}/)?.[0] || 'Highlight';
-            const mobileYear = document.createElement('span');
-            mobileYear.className = 'achievement-year-mobile';
-            mobileYear.textContent = card.dataset.year;
-            card.appendChild(mobileYear);
-        });
-        cards.sort((a, b) => Number(a.dataset.order) - Number(b.dataset.order));
+        const stage = section.querySelector('.achievements-stage');
         const landscape = grid.parentElement;
-        const route = landscape.querySelector('.achievement-route');
-        const ns = 'http://www.w3.org/2000/svg';
-        const points = [];
-        cards.forEach((card, index) => {
-            card.style.setProperty('--milestone-index', index);
-            grid.appendChild(card);
-            const progress = cards.length === 1 ? .5 : index / (cards.length - 1);
-            const summit = cards.length > 2 && index === cards.length - 1;
-            // The route ends at the flag, while the final card sits just to its right.
-            const x = 80 + progress * 800;
-            const cardX = summit ? 890 : x;
-            const y = summit ? 150 : 505 - progress * 320 + (index % 2 ? 34 : -12);
-            const below = summit || index % 2 === 1;
-            const beforeSummit = cards.length > 4 && cards.length % 2 === 1 && index === cards.length - 2;
-            card.style.setProperty('--milestone-x', `${cardX / 10}%`);
-            card.style.setProperty('--milestone-y', `${y / 7}%`);
-            card.style.setProperty('--card-offset', beforeSummit ? '90px' : below ? '30px' : '-125px');
-            points.push({ x, y, below, cardX, connectorOffset: beforeSummit ? 84 : below ? 24 : -24 });
-        });
-        const columns = Math.min(5, Math.ceil(cards.length / 2));
-        grid.style.setProperty('--milestone-columns', columns);
-        landscape.style.setProperty('--milestone-rows', Math.ceil(cards.length / columns));
-        landscape.classList.toggle('achievement-dense', cards.length > 12);
-        const mobileSpine = document.createElementNS(ns, 'svg');
-        mobileSpine.setAttribute('class', 'achievement-mobile-spine');
-        mobileSpine.setAttribute('aria-hidden', 'true');
-        mobileSpine.setAttribute('preserveAspectRatio', 'none');
-        const mobileSpinePath = document.createElementNS(ns, 'path');
-        mobileSpine.appendChild(mobileSpinePath);
-        grid.appendChild(mobileSpine);
-        const mobileNodes = cards.map((card, index) => {
-            const node = document.createElement('span');
-            node.className = `achievement-mobile-node ${index % 2 ? 'is-right' : 'is-left'}`;
-            node.setAttribute('aria-hidden', 'true');
-            grid.appendChild(node);
-            return node;
-        });
-        const positionMobileNodes = () => {
-            const gridTop = grid.getBoundingClientRect().top;
-            const centerX = grid.clientWidth / 2;
-            const positions = cards.map((card, index) => {
-                const rect = card.getBoundingClientRect();
-                const y = rect.top - gridTop + rect.height / 2;
-                mobileNodes[index].style.top = `${y}px`;
-                return y;
-            });
-            mobileSpine.setAttribute('viewBox', `0 0 ${grid.clientWidth} ${grid.clientHeight}`);
-            let d = `M ${centerX} 0`;
-            positions.forEach((y, index) => {
-                d += ` L ${centerX} ${y}`;
-                if (index < positions.length - 1) {
-                    const waveEnd = Math.min(y + 70, positions[index + 1] - 18);
-                    const waveHeight = waveEnd - y;
-                    const bendX = centerX + (index % 2 ? 14 : -14);
-                    d += ` C ${centerX} ${y + waveHeight * .18}, ${bendX} ${y + waveHeight * .27}, ${bendX} ${y + waveHeight * .48}`;
-                    d += ` C ${bendX} ${y + waveHeight * .7}, ${centerX} ${y + waveHeight * .82}, ${centerX} ${waveEnd}`;
-                }
-            });
-            d += ` L ${centerX} ${grid.clientHeight}`;
-            mobileSpinePath.setAttribute('d', d);
+        const wide = window.matchMedia('(min-width: 1181px)');
+        const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const clamp = (value, low = 0, high = 1) => Math.min(high, Math.max(low, value));
+        const svg = (tag, attrs = {}, html = '') => {
+            const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            Object.entries(attrs).forEach(([key, value]) => el.setAttribute(key, value));
+            el.innerHTML = html;
+            return el;
         };
-        positionMobileNodes();
-        if ('ResizeObserver' in window) {
-            const mobileNodeObserver = new ResizeObserver(positionMobileNodes);
-            mobileNodeObserver.observe(grid);
-            cards.forEach(card => mobileNodeObserver.observe(card));
-        }
-        if (route) {
-            const drawRoute = () => {
-                const width = landscape.clientWidth;
-                const height = landscape.clientHeight;
-                route.setAttribute('viewBox', `0 0 ${width} ${height}`);
-                const scaled = points.map(({ x, y, below, cardX, connectorOffset }) => ({ x: x * width / 1000, y: y * height / 700, below, cardX: cardX * width / 1000, connectorOffset }));
-                const path = document.createElementNS(ns, 'path');
-                path.setAttribute('class', 'achievement-route-path');
-                path.setAttribute('d', `M ${scaled.map(({ x, y }) => `${x} ${y}`).join(' L ')}`);
-                route.replaceChildren(path);
-                scaled.forEach(({ x, y, cardX, connectorOffset }, index) => {
-                    const connector = document.createElementNS(ns, 'line');
-                    connector.setAttribute('class', 'achievement-route-connector');
-                    connector.style.transitionDelay = `${1.45 + index * .14}s`;
-                    connector.setAttribute('x1', x);
-                    connector.setAttribute('x2', cardX);
-                    connector.setAttribute('y1', y);
-                    connector.setAttribute('y2', y + connectorOffset);
-                    route.appendChild(connector);
-                    const dot = document.createElementNS(ns, 'circle');
-                    dot.setAttribute('class', 'achievement-route-dot');
-                    dot.style.transitionDelay = `${1.45 + index * .14}s`;
-                    dot.setAttribute('cx', x);
-                    dot.setAttribute('cy', y);
-                    dot.setAttribute('r', 6);
-                    route.appendChild(dot);
-                });
+
+        cards.sort((a, b) => Number(a.dataset.order) - Number(b.dataset.order));
+        cards.forEach(card => {
+            const year = document.createElement('span');
+            year.className = 'achievement-year';
+            year.textContent = card.dataset.year || card.textContent.match(/20\d{2}/)?.[0] || 'Highlight';
+            card.querySelector('.achievement-top').append(year);
+            grid.appendChild(card);
+        });
+
+        /* ---------- Flags ---------- */
+        const INK = '#151616';
+        const medal = number => `
+            <path d="M5 .5h5l3.400 8-4.400 2z" fill="${INK}"/><path d="M19 .5h-5l-3.400 8 4.400 2z" fill="${INK}"/>
+            <circle cx="12" cy="15.200" r="7.600" fill="#fff" stroke="${INK}" stroke-width="1.800"/>
+            <path d="${number}" fill="none" stroke="${INK}" stroke-width="2.100" stroke-linecap="round" stroke-linejoin="round"/>`;
+        const AWARDS = {
+            gold: medal('M10.600 13.100l1.800-1.300v6.800'),
+            bronze: medal('M10 12h4l-2.200 2.600c1.500 0 2.400.700 2.400 1.900 0 1.300-1 2.100-2.400 2.100-1 0-1.700-.300-2.200-1'),
+            trophy: `
+                <path d="M6.500 4.600H2.800c0 4.200 1.800 6.300 5.100 6.600M17.500 4.600h3.700c0 4.200-1.800 6.300-5.100 6.600" fill="none" stroke="${INK}" stroke-width="2"/>
+                <path d="M6 1.800h12v7a6 6 0 0 1-12 0zM10.600 14h2.800v4h-2.800zM7.300 17.600h9.400l.900 4.400H6.400z" fill="${INK}"/>
+                <path d="M9 4.300v4.200" stroke="#fff" stroke-width="1.800" stroke-linecap="round"/>`,
+            bounty: `
+                <circle cx="12" cy="12" r="10" fill="#fff" stroke="${INK}" stroke-width="1.900"/>
+                <path d="M14.900 9.200c-.400-1.100-1.500-1.700-2.900-1.700-1.600 0-2.900.800-2.900 2.200 0 3.100 6 1.500 6 4.600 0 1.500-1.400 2.300-3.100 2.300-1.500 0-2.700-.700-3.100-1.900M12 5.600v12.800" fill="none" stroke="${INK}" stroke-width="1.900" stroke-linecap="round"/>`,
+            star: `<path d="M12 1.500l3 7 7.600.600-5.800 5 1.800 7.400L12 17.500l-6.600 4 1.800-7.400-5.800-5 7.600-.600z" fill="${INK}"/>`,
+        };
+
+        const createFlag = (award, big, index) => {
+            const size = big ? { pole: 128, width: 106, height: 66, icon: 42, line: 5.5 } : { pole: 66, width: 52, height: 37, icon: 27, line: 3.5 };
+            const el = svg('svg', { class: 'victory-flag', 'aria-hidden': 'true' }, `
+                <ellipse rx="${size.pole * .11}" ry="${size.pole * .034}" fill="${INK}" opacity=".2"/>
+                <path class="victory-cloth" stroke="${INK}" stroke-width="${big ? 3 : 2}" stroke-linejoin="round"/><g>${AWARDS[award] || AWARDS.trophy}</g>
+                <path stroke="${INK}" stroke-width="${size.line}" stroke-linecap="round"/><circle r="${size.line * .95}" fill="${INK}"/>`);
+            const [, cloth, icon, pole, knob] = el.children;
+            const flag = { el, x: 0, y: 0, side: 1, up: false, raised: 0 };
+            flag.place = (x, y, side = 1) => {
+                Object.assign(flag, { x, y, side });
+                el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
             };
-            drawRoute();
-            if ('ResizeObserver' in window) new ResizeObserver(drawRoute).observe(landscape);
+            flag.draw = clock => {
+                const rise = clamp(flag.raised * 1.9), open = clamp(flag.raised * 1.8 - .8);
+                el.style.visibility = rise ? 'visible' : 'hidden';
+                if (!rise) return;
+                const top = -size.pole * rise, reach = size.width * open, time = clock + index * 1.37;
+                // The wave is still at the pole and grows towards the free end, like cloth in wind.
+                const lift = p => (Math.sin(time * 4.400 - p * 5) + Math.sin(time * 2.300 - p * 3) * .45) * size.height * .14 * p;
+                const at = (p, y) => `${(flag.side * (1 + reach * p)).toFixed(1)} ${(top + 2 + y + lift(p)).toFixed(1)}`;
+                const upper = [], lower = [], steps = big ? 16 : 9;
+                for (let i = 0; i <= steps; i++) {
+                    upper.push(at(i / steps, 0));
+                    lower.unshift(at(i / steps, size.height));
+                }
+                cloth.setAttribute('d', `M${upper.join('L')}L${at(.84, size.height / 2)}L${lower.join('L')}Z`);
+                pole.setAttribute('d', `M0 0V${top.toFixed(1)}`);
+                knob.setAttribute('cy', top.toFixed(1));
+                const scale = size.icon / 24 * open, tilt = flag.side * (lift(.6) - lift(.2)) / (size.width * .4) * 50;
+                icon.setAttribute('transform', `translate(${(flag.side * (1 + reach * .43)).toFixed(1)} ${(top + 2 + size.height / 2 + lift(.43)).toFixed(1)}) rotate(${tilt.toFixed(1)}) scale(${scale.toFixed(3)}) translate(-12 -12)`);
+            };
+            return flag;
+        };
+
+        const trail = svg('svg', { class: 'victory-trail', 'aria-hidden': 'true' });
+        const smallFlags = cards.map((card, index) => createFlag(card.dataset.award, false, index));
+        const summitFlag = createFlag(cards[cards.length - 1].dataset.award, true, 3);
+        const finishFlag = createFlag('star', true, 5);
+        grid.append(trail, ...smallFlags.map(flag => flag.el), summitFlag.el, finishFlag.el);
+
+        /* ---------- State shared by both layouts ---------- */
+        const count = cards.length;
+        let scene = null, signature = '';
+        let flags = [], nodes = [], links = [], dots = [], tip = null, livePath = null;
+        let stops = [];            // where each win sits, in the grid's own pixels
+        let marks = [];            // phone: [page y, trail length] at each stop
+        let points = [], total = 0, lit = 0;
+        let pinTop = 0, travel = 1;
+        let current = 0, clock = 0, last = 0, frame = 0, inView = false;
+
+        const addStops = () => {
+            nodes = stops.map(([x, y]) => svg('circle', { class: 'victory-node', cx: x, cy: y, r: 6.5 }));
+            tip = svg('circle', { class: 'victory-tip', r: 6 });
+            trail.append(...links, ...nodes, tip);
+        };
+
+        /* ---------- Laptop: the locked mountain ---------- */
+        const LEAD = .4, TAIL = .8, SCROLL_PER_WIN = 240;
+        const layoutScene = () => {
+            const width = section.clientWidth;
+            const navHeight = document.querySelector('.navbar')?.offsetHeight || 68;
+            const room = window.innerHeight - navHeight;
+            const header = landscape.offsetTop;
+            const summit = width * .2914;                      // the peak's height above the image's foot
+            const natural = Math.max(width / 2.7, summit + 142);
+            // Lock with the title in view if the mountain fits below it (a little flatter if need be), else from the stats down.
+            const withTitle = room - header >= summit * .86 + 142;
+            const hidden = withTitle ? 0 : section.querySelector('.achievements-summary').offsetTop - 14;
+            const height = Math.min(room - header + hidden, natural * 1.2);
+            const squash = clamp((height - 142) / summit, .6, 1);
+            landscape.style.height = `${height}px`;
+            landscape.style.setProperty('--mountain-height', `${width / 3 * squash}px`);
+
+            const cardWidth = cards[0].offsetWidth;
+            stops = cards.map((card, index) => {
+                const progress = count === 1 ? 1 : index / (count - 1), last = index === count - 1;
+                const x = width * (last ? .8764 : .08 + progress * .8);
+                const rise = last ? .7857 : (195 + progress * 320 + (index % 2 ? -34 : 12)) / 700;
+                const y = height - rise * width / 2.7 * squash;
+                const below = last || index % 2 === 1;
+                const cardX = last ? Math.min(x + cardWidth * .35, width - cardWidth / 2 - 16) : x;
+                // The card before the summit drops below the summit's own card.
+                const drop = index === count - 2 ? Math.max(y + 30, height - .7857 * width / 2.7 * squash + 40 + cards[count - 1].offsetHeight) : y + 30;
+                const top = below ? Math.min(drop, height - card.offsetHeight - 6) : Math.max(4, y - 80 - card.offsetHeight);
+                card.style.left = `${cardX}px`;
+                card.style.top = `${top}px`;
+                card.classList.toggle('is-below', below);
+                return [x, y, below ? top : y - 80];
+            });
+            flags = smallFlags.slice(0, -1).concat(summitFlag);
+            // The stop before the summit flies its flag the other way, clear of the summit card; on tight screens so does its neighbour.
+            const turned = index => index === count - 2 || (index === count - 3 && stops[count - 2][0] - stops[index][0] < 114);
+            flags.forEach((flag, index) => flag.place(stops[index][0], stops[index][1] - 5, count > 3 && turned(index) ? -1 : 1));
+
+            const start = [-12, stops[0][1] + 10];
+            const route = [start, ...stops].map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join('L');
+            livePath = svg('path', { class: 'victory-route' });
+            links = stops.map(([x, y, end]) => svg('path', { class: 'victory-link', d: `M${x} ${y}V${end}` }));
+            trail.replaceChildren(svg('path', { class: 'victory-route is-ahead', d: `M${route}` }), livePath);
+            points = [start, ...stops];
+            addStops();
+
+            travel = (count - 1 + LEAD + TAIL) * SCROLL_PER_WIN;
+            pinTop = navHeight - hidden;
+            // Kept on the section: the intro clears inline styles from the stage itself.
+            section.style.setProperty('--pin', `${pinTop}px`);
+        };
+        const paintScene = () => {
+            const step = clamp(current, 0, count);             // 0 = trail start, 1 = first win, count = summit
+            const from = Math.min(count - 1, Math.floor(step)), mix = step - from;
+            const [a, b] = [points[from], points[from + 1]];
+            const x = a[0] + (b[0] - a[0]) * mix, y = a[1] + (b[1] - a[1]) * mix;
+            livePath.setAttribute('d', `M${points.slice(0, from + 1).map(p => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join('L')}L${x.toFixed(1)} ${y.toFixed(1)}`);
+            return [x, y, step > .02 && step < count - .02, index => step >= index + .995];
+        };
+
+        /* ---------- Phone and tablet: the winding trail ---------- */
+        const DOT_GAP = 12;
+        // Uneven on purpose, but the same on every visit: [extra gap above, swing, height on the card, lean, crossing point].
+        const BENDS = [
+            [0, .3, 4, .5, .1], [6, .75, 10, .15, -.8], [30, .85, -4, .3, .5], [0, .25, 12, .6, .9], [18, .5, 2, .2, -.4], [38, .95, 8, .45, -.9],
+            [4, .15, -2, .55, .6], [24, .6, 12, .1, .2], [10, 1, 0, .35, -.7], [34, .35, 6, .5, .8], [12, .7, 4, .25, -.2],
+        ];
+        const layoutTrail = () => {
+            cards.forEach((card, index) => {
+                card.style.left = card.style.top = '';
+                card.classList.toggle('is-right', index % 2 === 1);
+                card.style.setProperty('--gap', `${BENDS[index % BENDS.length][0]}px`);
+            });
+            const width = grid.clientWidth;
+            // Every stop sits beside its card, some close to it and some far out, always leaving room for the flag.
+            stops = cards.map((card, index) => {
+                const [, swing, drop] = BENDS[index % BENDS.length], left = index % 2 === 0;
+                const edge = left ? card.offsetLeft + card.offsetWidth : card.offsetLeft;
+                const open = left ? width - edge : edge, near = open * .24, far = Math.max(near, Math.min(open * .72, open - 60));
+                const out = near + (far - near) * swing;
+                return [left ? edge + out : edge - out, card.offsetTop + card.offsetHeight / 2 + drop, edge];
+            });
+            const lastCard = cards[count - 1], fromRight = count % 2 === 1;
+            const end = [width * (fromRight ? .4 : .6), lastCard.offsetTop + lastCard.offsetHeight + 158];
+
+            flags = smallFlags.concat(finishFlag);
+            smallFlags.forEach((flag, index) => flag.place(stops[index][0], stops[index][1] - 5, index % 2 ? -1 : 1));
+            finishFlag.place(end[0], end[1], fromRight ? -1 : 1);
+
+            // Soft curves only: each anchor is [x, y, heading x, heading y, stop?], round the bend at a stop, then across the gap.
+            const anchors = [[width / 2, 0, .25, 1]];
+            stops.forEach(([x, y], index) => {
+                const [, , , lean, cross] = BENDS[index % BENDS.length], side = index % 2 ? -1 : 1;
+                anchors.push([x, y, side * lean, 1, true]);
+                if (index === count - 1) return;
+                const bottom = cards[index].offsetTop + cards[index].offsetHeight;
+                anchors.push([width / 2 + cross * width * .05, (bottom + cards[index + 1].offsetTop) / 2, -side, .3 + lean * .3]);
+            });
+            anchors.push([...end, fromRight ? -1 : 1, .12, true]);
+
+            marks = [[0, 0]];
+            points = [];
+            total = 0;
+            let [px, py] = anchors[0];
+            for (let i = 1; i < anchors.length; i++) {
+                const [x0, y0, hx0, hy0] = anchors[i - 1], [x1, y1, hx1, hy1, stop] = anchors[i];
+                const pull = Math.hypot(x1 - x0, y1 - y0) * .4, k0 = pull / Math.hypot(hx0, hy0), k1 = pull / Math.hypot(hx1, hy1);
+                // Walk the curve in small steps and drop a point every 2px, so scroll maps evenly to distance.
+                for (let n = 1; n <= 40; n++) {
+                    const t = n / 40, u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+                    const x = a * x0 + b * (x0 + hx0 * k0) + c * (x1 - hx1 * k1) + d * x1;
+                    const y = a * y0 + b * (y0 + hy0 * k0) + c * (y1 - hy1 * k1) + d * y1;
+                    const leg = Math.hypot(x - px, y - py);
+                    for (let s = points.length * 2 - total; s < leg; s += 2) points.push([px + (x - px) * s / leg, py + (y - py) * s / leg]);
+                    total += leg;
+                    [px, py] = [x, y];
+                }
+                if (stop) marks.push([y1, total]);
+            }
+            points.push(end);
+            dots = [];
+            for (let d = DOT_GAP / 2; d < total - 6; d += DOT_GAP) {
+                const [x, y] = pointAt(d);
+                dots.push(svg('circle', { class: 'victory-dot', cx: x.toFixed(1), cy: y.toFixed(1), r: 2.8 }));
+            }
+            lit = 0;
+            links = stops.map(([x, y, edge]) => svg('path', { class: 'victory-link', d: `M${x} ${y}H${edge}` }));
+            trail.replaceChildren(...dots);
+            addStops();
+            landscape.style.height = '';
+        };
+        const pointAt = length => points[clamp(Math.round(length / 2), 0, points.length - 1)];
+        // Each leg takes the same scroll as the distance between its two stops.
+        const lengthAt = y => {
+            for (let i = 1; i < marks.length; i++) {
+                if (y < marks[i][0]) {
+                    const [y0, l0] = marks[i - 1], [y1, l1] = marks[i];
+                    return l0 + clamp((y - y0) / (y1 - y0)) * (l1 - l0);
+                }
+            }
+            return total;
+        };
+        const paintTrail = () => {
+            const reach = clamp(Math.round(current / DOT_GAP), 0, dots.length);
+            for (; lit < reach; lit++) dots[lit].classList.add('is-lit');
+            for (; lit > reach; lit--) dots[lit - 1].classList.remove('is-lit');
+            return [...pointAt(current), current > 4 && current < total - 4, index => current >= marks[index + 1][1] - 1];
+        };
+
+        /* ---------- Drawing ---------- */
+        const render = step => {
+            const [x, y, moving, reached] = scene ? paintScene() : paintTrail();
+            tip.setAttribute('cx', x.toFixed(1));
+            tip.setAttribute('cy', y.toFixed(1));
+            tip.style.opacity = moving && !calm.matches ? 1 : 0;
+            const top = grid.getBoundingClientRect().top;
+            let busy = false;
+            flags.forEach((flag, index) => {
+                const up = reached(index);
+                if (index < count) {
+                    nodes[index].classList.toggle('is-lit', up);
+                    links[index].classList.toggle('is-lit', up);
+                    cards[index].classList.toggle('is-reached', up);
+                }
+                flag.up = up;
+                const before = flag.raised;
+                flag.raised = calm.matches ? 1 : clamp(before + (up ? step / .8 : -step / .35));
+                busy ||= flag.raised !== before;
+                const seen = top + flag.y > -40 && top + flag.y - 170 < window.innerHeight;
+                if (flag.raised !== before || seen) flag.draw(clock);
+            });
+            return busy;
+        };
+        const tick = now => {
+            // A frame can be stamped slightly before wake() ran, so never let time run backwards.
+            const step = clamp((now - last) / 1000, 0, .25);
+            last = now;
+            clock += step;
+            const target = scene
+                ? clamp((pinTop - section.getBoundingClientRect().top) / travel) * (count - 1 + LEAD + TAIL) + 1 - LEAD
+                : lengthAt(window.innerHeight * .7 - grid.getBoundingClientRect().top);
+            // Softer than the page's own smooth scroll, so the trail strolls after it instead of darting.
+            current += (target - current) * (1 - Math.exp(-step * 3.2));
+            if (Math.abs(target - current) < (scene ? .003 : .5)) current = target;
+            const busy = render(step);
+            frame = current !== target || busy || inView ? requestAnimationFrame(tick) : 0;
+        };
+        const wake = () => {
+            if (frame || calm.matches) return;
+            last = performance.now();
+            frame = requestAnimationFrame(tick);
+        };
+
+        const layout = () => {
+            if (!section.clientWidth) return;
+            // Phones change height whenever the address bar hides, which must not rebuild the trail.
+            const next = [section.clientWidth, wide.matches && window.innerHeight, calm.matches, ...cards.map(card => card.offsetHeight)].join();
+            if (next === signature) return;
+            const swapped = scene !== wide.matches;
+            scene = wide.matches;
+            const lockedBefore = section.style.getPropertyValue('--lock');
+            section.classList.toggle('is-scene', scene);
+            section.classList.toggle('is-trail', !scene);
+            section.classList.toggle('is-still', calm.matches);
+            if (swapped) {
+                current = 0;
+                cards.forEach(card => card.classList.remove('is-reached'));
+                [...smallFlags, summitFlag, finishFlag].forEach(flag => { flag.raised = 0; flag.draw(0); });
+            }
+            if (scene) layoutScene(); else layoutTrail();
+            section.style.setProperty('--lock', scene && !calm.matches ? `${Math.round(travel)}px` : '0px');
+            signature = [section.clientWidth, wide.matches && window.innerHeight, calm.matches, ...cards.map(card => card.offsetHeight)].join();
+            if (calm.matches) current = scene ? count : total;
+            render(0);
+            if (lockedBefore !== section.style.getPropertyValue('--lock') && window.ScrollTrigger) requestAnimationFrame(() => ScrollTrigger.refresh());
+            wake();
+        };
+
+        window.addEventListener('scroll', wake, { passive: true });
+        window.addEventListener('resize', layout);
+        calm.addEventListener('change', layout);
+        if ('ResizeObserver' in window) {
+            const sizes = new ResizeObserver(layout);
+            [landscape, ...cards].forEach(el => sizes.observe(el));
         }
-        // Give the mountain room to enter, without waiting until it reaches the upper quarter.
-        const checkJourneyReveal = () => {
+        if ('IntersectionObserver' in window) {
+            new IntersectionObserver(entries => {
+                inView = entries[entries.length - 1].isIntersecting;
+                if (inView) wake();
+            }).observe(landscape);
+        }
+        layout();
+
+        // The mountain rises the first time it comes into view, once the intro loader is gone.
+        const checkReveal = () => {
             if (document.body.classList.contains('intro-loading')) return;
             const rect = landscape.getBoundingClientRect();
-            const phone = window.matchMedia('(max-width: 700px)').matches;
-            const triggerY = window.innerHeight * (phone ? .82 : .5);
-            if (rect.top > triggerY || rect.bottom < window.innerHeight * .25) return;
+            if (rect.top > window.innerHeight * .72 || rect.bottom < window.innerHeight * .25) return;
             landscape.classList.add('is-visible');
-            window.removeEventListener('scroll', checkJourneyReveal);
-            window.removeEventListener('resize', checkJourneyReveal);
-            loaderObserver?.disconnect();
+            window.removeEventListener('scroll', checkReveal);
+            window.removeEventListener('resize', checkReveal);
+            loader.disconnect();
         };
-        const loaderObserver = new MutationObserver(checkJourneyReveal);
-        loaderObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-        window.addEventListener('scroll', checkJourneyReveal, { passive: true });
-        window.addEventListener('resize', checkJourneyReveal);
-        checkJourneyReveal();
+        const loader = new MutationObserver(checkReveal);
+        loader.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+        window.addEventListener('scroll', checkReveal, { passive: true });
+        window.addEventListener('resize', checkReveal);
+        checkReveal();
     }
 
     initAchievementJourney();
